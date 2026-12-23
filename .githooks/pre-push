@@ -1,0 +1,103 @@
+#!/usr/bin/python3
+"""对待推送引用的完整历史做本地检查，不依赖远端是否有同一批对象。"""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from library_guard import Scanner, check_approvals, check_path, load_terms
+
+GIT = ["git", "--no-replace-objects"]
+OID = re.compile(rb"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+
+
+def incoming_refs(lines, scanner):
+    tips = set()
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 4 or not OID.fullmatch(fields[1]) or not OID.fullmatch(fields[3]):
+            sys.exit("无法识别待推送的引用，请检查 Git 推送参数。")
+        local_ref, oid, remote_ref, _ = fields
+        if not oid.strip(b"0"):  # 删除远端引用不上传文件。
+            continue
+        scanner.check(remote_ref, "目标引用名称")
+        scanner.check(local_ref, "本地引用名称")
+        tips.add(oid)
+    return tips
+
+
+def scan_history(tips, scanner):
+    if not tips:
+        return
+    if subprocess.check_output(GIT + ["rev-parse", "--is-shallow-repository"]).strip() != b"false":
+        sys.exit("本机历史不完整，无法核查全部提交，请补全历史后再推送。")
+
+    # 不减去远端旧提交，防止前几次提交中的资料在最新版本删除后仍能公开。
+    # 按对象去重读取内容，每棵不同的根目录分别检查所有完整路径。
+    seen = set()
+    pending = [(oid, "") for oid in tips]
+    with subprocess.Popen(GIT + ["cat-file", "--batch"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as batch:
+        while pending:
+            oid, suffix = pending.pop()
+            if (oid, suffix) in seen:
+                continue
+            if not OID.fullmatch(oid):
+                sys.exit("历史对象编号无效，请检查本机仓库。")
+            seen.add((oid, suffix))
+            batch.stdin.write(oid + b"\n")
+            batch.stdin.flush()
+            header = batch.stdout.readline().split()
+            if len(header) != 3 or header[0] != oid:
+                sys.exit("本机历史对象缺失，无法完整检查，请核实后再推送。")
+            kind, size = header[1], int(header[2])
+            data = batch.stdout.read(size)
+            if len(data) != size or batch.stdout.read(1) != b"\n":
+                sys.exit("读取历史对象失败，已中止推送。")
+            label = oid[:10].decode()
+            if kind == b"blob":
+                scanner.file(suffix, data, f"历史文件 {label} ")
+            elif kind in (b"commit", b"tag"):
+                # 原始对象包含作者、提交者、标签创建者和说明，合并提交的每个父节点都要检查。
+                scanner.check(data, f"历史提交或标签 {label} ")
+                for line in data.partition(b"\n\n")[0].splitlines():
+                    if line.startswith((b"tree ", b"parent ", b"object ")):
+                        pending.append((line.split(b" ", 1)[1], ""))
+            elif kind == b"tree":
+                listing = subprocess.check_output(GIT + ["ls-tree", "-r", "-t", "-z", oid])
+                for row in listing.split(b"\0"):
+                    if not row:
+                        continue
+                    meta, path = row.split(b"\t", 1)
+                    scanner.check(path, f"历史文件路径 {label} ")
+                    mode, entry_type, child = meta.split()
+                    check_path(os.fsdecode(path), mode)
+                    if entry_type == b"blob":
+                        archive = path.lower().endswith((b".zip", b".xmind"))
+                        pending.append((child, ".zip" if archive else ""))
+                    elif entry_type != b"tree":
+                        sys.exit("历史含无法在本机完整检查的子模块，已中止推送。")
+            else:
+                sys.exit("遇到未知 Git 对象，已中止推送。")
+        batch.stdin.close()
+        if batch.wait():
+            sys.exit("读取历史记录失败，已中止推送。")
+
+
+if __name__ == "__main__":
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
+    scanner = Scanner(load_terms())
+    tips = incoming_refs(sys.stdin.buffer, scanner)
+    scan_history(tips, scanner)
+    # 分支直接核对提交，附注标签核对其最终指向的提交。拒绝直接推送文件或目录对象。
+    commits = set()
+    for oid in tips:
+        result = subprocess.run(GIT + ["rev-parse", "--verify", "--quiet", oid + b"^{commit}"],
+                                stdout=subprocess.PIPE)
+        if result.returncode:
+            sys.exit("推送目标必须指向经过审签的提交。")
+        commits.add(result.stdout.strip().decode("ascii"))
+    check_approvals(commits)

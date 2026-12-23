@@ -1,0 +1,84 @@
+#!/usr/bin/python3
+"""核对本机提交身份和暂存区，将暂存输入单独构建后对比所有产物。"""
+import io
+import os
+from pathlib import Path, PurePosixPath
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from library_guard import CONFIG, Scanner, check_path, config_path, load_terms
+
+REBUILD = "请先运行 python3 scripts/build_library.py 更新电子书网页和脑图后再提交"
+BUILDER = "scripts/build_library.py"
+INPUTS = ("README.md", "scripts/library_guard.py", "scripts/book_template.html", BUILDER)
+OUTPUTS = ("docs/index.html", "docs/.nojekyll", "个人学习库全景脑图.xmind")
+
+
+def git(*args, data=None):
+    return subprocess.check_output(["git", *args], input=data)
+
+
+def check_identity(scanner):
+    for key in ("user.name", "user.email"):
+        scanner.check(git("config", "--get", key), "提交身份")
+    for key in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+        scanner.check(git("var", key), "提交身份")
+
+
+def index_files(scanner):
+    # 批量读取索引指向的对象，包含本次未改动但仍会进入提交的文件。
+    entries = []
+    for row in git("ls-files", "--stage", "-z").split(b"\0"):
+        if not row:
+            continue
+        info, path = row.split(b"\t", 1)
+        mode, oid, stage = info.split()
+        if stage != b"0" or mode == b"160000":
+            sys.exit("暂存区含冲突或子模块，无法完整核对提交内容。")
+        scanner.check(path, "暂存文件路径")
+        check_path(os.fsdecode(path), mode)
+        entries.append((os.fsdecode(path), oid))
+    objects = io.BytesIO(git("cat-file", "--batch",
+                             data=b"".join(oid + b"\n" for _, oid in entries)))
+    for name, oid in entries:
+        actual, kind, size = objects.readline().split()
+        data = objects.read(int(size))
+        if (actual != oid or kind != b"blob" or len(data) != int(size)
+                or objects.read(1) != b"\n"):
+            sys.exit("暂存对象读取不完整，请检查暂存区。")
+        scanner.file(name, data)
+        yield name, data
+
+
+def check_build(files):
+    if any(name not in files for name in INPUTS):
+        sys.exit("暂存区缺少说明文件、模板或构建脚本，请补齐后再提交。")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for name, content in files.items():
+            path = PurePosixPath(name)
+            if name in INPUTS or (path.parent == PurePosixPath("articles") and path.suffix == ".md"):
+                target = root / path
+                target.parent.mkdir(exist_ok=True, parents=True)
+                target.write_bytes(content)
+        # 向隔离构建显式传入外部词表路径，文件不复制到仓库或暂存目录。
+        result = subprocess.run(
+            ["/usr/bin/python3", "-I", "-B", BUILDER], cwd=root,
+            env={"HOME": directory, "PATH": os.defpath, "TMPDIR": directory,
+                 CONFIG: str(config_path())},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=60)
+        if result.returncode:
+            sys.exit(f"暂存区构建失败。{REBUILD}")
+        for name in OUTPUTS:
+            product = root / name
+            if not product.is_file() or files.get(name) != product.read_bytes():
+                sys.exit(f"暂存区中的 {name} 缺失或已过期。{REBUILD}")
+
+
+if __name__ == "__main__":
+    scanner = Scanner(load_terms())
+    check_identity(scanner)
+    check_build(dict(index_files(scanner)))
