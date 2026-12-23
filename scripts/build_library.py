@@ -167,7 +167,11 @@ def parse_article(filename, source):
         current.append(line)
     while body and body[-1] in ("", "---"):
         body.pop()
-    questions = list_entries(sections.get(QUIZ, []), QUIZ)
+    # 题组导语沿用正文排版，保留在题组前，不并入第一题或脑图题干。
+    quiz_lines = sections.get(QUIZ, [])
+    first_item = next((i for i, line in enumerate(quiz_lines) if ITEM.match(line)), len(quiz_lines))
+    body.extend(quiz_lines[:first_item])
+    questions = list_entries(quiz_lines[first_item:], QUIZ)
     reviews = list_entries(sections.get(REVIEW, []), REVIEW)
     if set(questions) != {1, 2, 3} or reviews.keys() - questions.keys():
         raise ValueError("请检查三道题和复盘的编号，应为 1、2、3")

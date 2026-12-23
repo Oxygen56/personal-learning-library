@@ -119,6 +119,17 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(children(refs)[0]["href"], "https://example.org/a?b=1&c=2")
         self.assertNotIn("href", children(refs)[1])
 
+    def test_quiz_intro_stays_outside_questions(self):
+        intro = "请先想一想**如何分组**。"
+        source = NEW.replace("1. 怎样分组？", intro + "\n\n1. 怎样分组？")
+        files = lib.build(TEMPLATE, {"test.md": source})
+        article, = embedded(files[lib.BOOK])
+        self.assertTrue(article["bodyHtml"].endswith("<p>请先想一想<strong>如何分组</strong>。</p>"))
+        self.assertEqual([q["questionHtml"] for q in article["quizzes"]],
+                         ["怎样分组？", "如何识别偏差？", "是否具有代表性？"])
+        node = children(children(workbook(files))[0])[0]
+        self.assertEqual(titles(children(node)[1])[0], "怎样分组？")
+
     def test_review_numbering(self):
         text = NEW + "\n### 作答复盘\n3. 第三条\n1. 第一条\n   补充说明\n"
         quizzes = lib.parse_article("test.md", text)["quizzes"]
