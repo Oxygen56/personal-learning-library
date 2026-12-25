@@ -322,6 +322,13 @@ class CardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 lib.check_path(bad)
 
+    def test_standalone_link_signature(self):
+        value = "aBcD0123" * 2
+        guard.check_note("cards/INDEX.md", "?sn=" + value[:-1])
+        for prefix in ("?sn=", "&sn=", "&amp;sn=", "%3Fsn%3D"):
+            with self.subTest(prefix=prefix), self.assertRaises(SystemExit):
+                guard.check_note("cards/INDEX.md", prefix + value)
+
     def test_no_private_cache_in_checkout(self):
         for path in ROOT.rglob("*"):
             if ".git" in path.relative_to(ROOT).parts:

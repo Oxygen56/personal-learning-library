@@ -114,7 +114,7 @@ def decoded_text(text):
 
 
 WINDOW = 24
-SECRET = re.compile(r"(?:__biz|chksm|pass_ticket|appmsg_token|wxtoken|authkey)\s*=|wr_(?:skey|vid|rt)\b|mp\.weixin\.qq\.com|(?:set-)?cookie\s*:", re.I)
+SECRET = re.compile(r"(?:__biz|chksm|pass_ticket|appmsg_token|wxtoken|authkey)\s*=|[?&]sn=[0-9a-fA-F]{16,}|wr_(?:skey|vid|rt)\b|mp\.weixin\.qq\.com|(?:set-)?cookie\s*:", re.I)
 HEAD = re.compile(r"[·/／：:—–与]|\-{2,}")
 COUNT = re.compile(r"(?:[二三四五六七八九十两]+|[2-9]\d*)\s*(?:大|条|项|个步骤|种方法)(?!样本)")
 
