@@ -513,6 +513,8 @@ html[data-theme="dark"] .tab-btn.active {
   font-size: 14px;
 }
 
+[hidden] { display: none !important; }
+
 .drawer-backdrop {
   display: none;
 }
@@ -577,13 +579,24 @@ html[data-theme="dark"] .tab-btn.active {
 
 <div class="layout">
   <aside class="sidebar" id="sidebar">
+    <div class="domain-bar" id="sections" hidden>
+      <button type="button" class="domain-pill active" id="columnsBtn" data-section="articles">通识专栏</button>
+      <button type="button" class="domain-pill" id="cardsBtn" data-section="cards">前沿实战卡片</button>
+    </div>
     <input type="search" class="search-input" id="searchInput" placeholder="搜索文章标题或正文关键词">
     <div class="domain-bar" id="domainBar"></div>
     <div class="issue-list" id="issueList"></div>
+    <div class="issue-list" id="noteList" hidden>
+      <h3 class="issue-item-title" data-section="cards">长期方法卡片</h3>
+      <div class="issue-list" id="cardList"></div>
+      <h3 class="issue-item-title" data-section="digests">每日精读记录</h3>
+      <div class="issue-list" id="digestList"></div>
+    </div>
   </aside>
 
   <main class="main-stage">
     <article class="reader-sheet" id="readerSheet"></article>
+    <article class="reader-sheet" id="noteSheet" hidden></article>
     <section class="atlas-sheet" id="atlasSheet">
       <h2 class="section-heading">跨学科知识版图</h2>
       <p class="atlas-intro">按学科领域聚合每一期拓展过的核心机制，点击任意文章即可进入正文阅读。</p>
@@ -602,6 +615,10 @@ html[data-theme="dark"] .tab-btn.active {
   var activeDomain = "全部";
   var searchQuery = "";
   var currentView = "read";
+  var cards = DATA.cards || [];
+  var digests = DATA.digests || [];
+  var notes = cards.concat(digests);
+  var selectedNote = null;
 
   function safeGetStorage(key) {
     try { return window.localStorage.getItem(key); } catch (e) { return null; }
@@ -644,7 +661,8 @@ html[data-theme="dark"] .tab-btn.active {
     var isRead = v === "read";
     document.getElementById("tabRead").classList.toggle("active", isRead);
     document.getElementById("tabAtlas").classList.toggle("active", !isRead);
-    document.getElementById("readerSheet").classList.toggle("hidden", !isRead);
+    document.getElementById("readerSheet").classList.toggle("hidden", !isRead || !!selectedNote);
+    document.getElementById("noteSheet").hidden = !isRead || !selectedNote;
     document.getElementById("atlasSheet").classList.toggle("active", !isRead);
   }
   document.getElementById("tabRead").addEventListener("click", function () { switchView("read"); });
@@ -804,6 +822,58 @@ html[data-theme="dark"] .tab-btn.active {
     }
   }
 
+  function showNoteList(target, items) {
+    var box = document.getElementById(target);
+    box.innerHTML = "";
+    items.forEach(function (note) {
+      if (searchQuery && !note.searchText.toLowerCase().includes(searchQuery.toLowerCase())) return;
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "issue-item issue-item-title" + (selectedNote === note ? " active" : "");
+      btn.textContent = note.title;
+      btn.addEventListener("click", function () {
+        location.hash = note.id;
+        closeDrawer();
+        switchView("read");
+        window.scrollTo(0, 0);
+      });
+      box.appendChild(btn);
+    });
+  }
+
+  function renderNotes() {
+    showNoteList("cardList", cards);
+    showNoteList("digestList", digests);
+  }
+
+  function route() {
+    var key = location.hash.slice(1);
+    var wasNote = !!selectedNote;
+    selectedNote = notes.find(function (n) { return n.id === key; });
+    var open = !!selectedNote;
+    if (open !== wasNote) {
+      searchQuery = "";
+      document.getElementById("searchInput").value = "";
+    }
+    document.getElementById("domainBar").hidden = open;
+    document.getElementById("issueList").hidden = open;
+    document.getElementById("noteList").hidden = !open;
+    document.getElementById("columnsBtn").classList.toggle("active", !open);
+    document.getElementById("cardsBtn").classList.toggle("active", open);
+    document.getElementById("columnsBtn").setAttribute("aria-pressed", String(!open));
+    document.getElementById("cardsBtn").setAttribute("aria-pressed", String(open));
+    if (open) {
+      renderNotes();
+      document.getElementById("noteSheet").innerHTML =
+        '<h1 class="article-title">' + escapeHtml(selectedNote.title) + '</h1>' +
+        '<div class="prose">' + selectedNote.bodyHtml + '</div>';
+    } else {
+      renderIssueList();
+    }
+    switchView("read");
+    window.scrollTo(0, 0);
+  }
+
   function renderAtlas() {
     var grid = document.getElementById("atlasGrid");
     grid.innerHTML = "";
@@ -839,6 +909,7 @@ html[data-theme="dark"] .tab-btn.active {
           '<div class="atlas-article-title">' + escapeHtml(a.title) + '</div>' +
           (cTags ? '<div class="atlas-concepts">' + cTags + '</div>' : '');
         item.addEventListener("click", function () {
+          if (selectedNote) location.hash = "";
           activeId = a.id;
           renderIssueList();
           renderArticle();
@@ -853,13 +924,28 @@ html[data-theme="dark"] .tab-btn.active {
 
   document.getElementById("searchInput").addEventListener("input", function (ev) {
     searchQuery = (ev.target.value || "").trim();
-    renderIssueList();
+    if (selectedNote) renderNotes();
+    else renderIssueList();
   });
 
   renderDomains();
   renderIssueList();
   renderArticle();
   renderAtlas();
+  if (cards.length) {
+    document.getElementById("sections").hidden = false;
+    document.getElementById("cardsBtn").addEventListener("click", function () {
+      location.hash = "cards";
+      if (selectedNote && selectedNote.id === "cards") switchView("read");
+    });
+    document.getElementById("columnsBtn").addEventListener("click", function () {
+      location.hash = "";
+      switchView("read");
+      closeDrawer();
+    });
+    window.addEventListener("hashchange", route);
+    route();
+  }
 })();
 </script>
 </body>

@@ -11,7 +11,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from library_guard import Scanner, check_path, load_terms
+from library_guard import CARDS, HEAD, Scanner, check_note, check_originals, check_path, load_terms
+from datetime import date
 
 TEMPLATE = "scripts/book_template.html"
 BOOK = "docs/index.html"
@@ -225,17 +226,55 @@ def add_article(domain, article):
             topic(sources, (i, j), plain(label), html.unescape(url))
 
 
-def xmind(articles):
+def parse_note(name, source):
+    check_path(name)
+    check_note(name, source)
+    key = Path(name).stem
+    lines = source.strip().splitlines()
+    if name.startswith("cards/"):
+        title = CARDS[key]
+    else:
+        day = date.fromisoformat(key)
+        title = f"{day.month}月{day.day}日精读精选"
+    if not lines or lines[0] != "# " + title or not any(line.strip() for line in lines[1:]):
+        raise ValueError(f"{name} 请核对标题和正文")
+    points = []
+    body = []
+    for line in lines[1:]:
+        if line.startswith("#"):
+            match = re.fullmatch(r"#{2,3} (.+)", line)
+            if not match:
+                raise ValueError(f"{name} 请核对小标题")
+            points.append(match[1])
+            line = "### " + match[1]
+        body.append(line)
+    if key in CARDS and key != "INDEX" and not points:
+        raise ValueError(f"{name} 请把核心做法写在小标题里")
+    return {"id": "cards" if key == "INDEX" else "cards/" + key,
+            "title": title, "points": points, "bodyHtml": render(body),
+            "searchText": "\n".join(lines)}
+
+
+def xmind(articles, cards=()):
     name = "个人学习库"
     sheet_id = stable_id(name, "sheet")
     root = {"id": stable_id(name, "root"), "class": "topic", "title": name,
             "structureClass": "org.xmind.ui.logic.right"}
+    columns = topic(root, "articles", "通识专栏") if cards else root
     domains = {}
     for article in articles:
         domain = article["domain"]
         if domain not in domains:
-            domains[domain] = topic(root, domain, domain)
+            domains[domain] = topic(columns, domain, domain)
         add_article(domains[domain], article)
+    if cards:
+        branch = topic(root, "cards", "前沿实战卡片")
+        for note in cards:
+            if note["id"] == "cards":
+                continue
+            node = topic(branch, note["id"], note["title"])
+            for i, point in enumerate(note["points"]):
+                topic(node, i, point)
     sheet = {"id": sheet_id, "revisionId": stable_id(sheet_id, root),
              "class": "sheet", "title": name, "topicPositioning": "fixed", "rootTopic": root}
     files = {
@@ -254,7 +293,7 @@ def xmind(articles):
     return data.getvalue()
 
 
-def build(template, sources):
+def build(template, sources, notes=None):
     if template.count(MARKER) != 1:
         raise ValueError("模板需要且只能有一个数据占位符")
     articles = []
@@ -263,16 +302,23 @@ def build(template, sources):
             articles.append(parse_article(name, sources[name]))
         except ValueError as error:
             raise ValueError(f"{name} 中的{error}") from error
-    data = json.dumps({"articles": articles}, ensure_ascii=False)
+    notes = notes or {}
+    cards = [parse_note(f"cards/{key}.md", notes[f"cards/{key}.md"]) for key in CARDS
+             if f"cards/{key}.md" in notes]
+    digests = [parse_note(name, notes[name]) for name in sorted(notes, reverse=True)
+               if name.startswith("digests/")]
+    if notes and len(cards) != len(CARDS):
+        raise ValueError("请补齐方法卡片和总览")
+    data = json.dumps({"articles": articles, "cards": cards, "digests": digests}, ensure_ascii=False)
     data = data.replace("</", r"<\/").replace("<!--", r"\u003c!--")
     return {BOOK: template.replace(MARKER, data).encode("utf-8"),
-            "docs/.nojekyll": b"", MAP: xmind(articles)}
+            "docs/.nojekyll": b"", MAP: xmind(articles, cards)}
 
 
 def main():
     scanner = Scanner(load_terms())
 
-    for folder in ("articles", "docs"):
+    for folder in ("articles", "docs", "cards", "digests"):
         base = ROOT / folder
         if base.is_symlink():
             sys.exit(f"{folder} 必须是本机目录，不能使用符号链接。")
@@ -293,7 +339,14 @@ def main():
 
     read_input(ROOT / "README.md")
     sources = {path.name: read_input(path) for path in (ROOT / "articles").glob("*.md")}
-    results = build(read_input(ROOT / TEMPLATE), sources)
+    notes = {path.relative_to(ROOT).as_posix(): read_input(path)
+             for folder in ("cards", "digests") for path in (ROOT / folder).glob("*.md")}
+    check_originals(notes, required="--require-cache" in sys.argv)
+    template = read_input(ROOT / TEMPLATE)
+    for label in re.findall(r'data-section="[^"]+">([^<]+)<', template):
+        if HEAD.search(label):
+            sys.exit("请将目录标签改成简短的名称。")
+    results = build(template, sources, notes)
     # 所有产物在内存中检查通过后才写入，失败时保留上一版完整文件。
     for name, content in results.items():
         check_path(name)

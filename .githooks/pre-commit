@@ -60,7 +60,7 @@ def check_build(files):
         root = Path(directory)
         for name, content in files.items():
             path = PurePosixPath(name)
-            if name in INPUTS or (path.parent == PurePosixPath("articles") and path.suffix == ".md"):
+            if name in INPUTS or (path.parent.as_posix() in ("articles", "cards", "digests") and path.suffix == ".md"):
                 target = root / path
                 target.parent.mkdir(exist_ok=True, parents=True)
                 target.write_bytes(content)

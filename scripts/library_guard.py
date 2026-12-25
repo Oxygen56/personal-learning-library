@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sqlite3
 import sys
 import unicodedata
 from urllib.parse import unquote
@@ -24,7 +25,11 @@ FILES = {
     "scripts/build_library.py", "scripts/library_guard.py", "scripts/book_template.html",
     "tests/test_build_library.py", "docs/index.html", "docs/.nojekyll", "个人学习库全景脑图.xmind",
 }
-DIRECTORIES = {name.split("/")[0] for name in FILES if "/" in name} | {"articles"}
+CARDS = {"agent-engineering": "智能体工程实践", "model-multimodal": "前沿模型实测手艺",
+         "industry-cognition": "行业周期洞察", "INDEX": "跨场景知识总览"}
+FILES.update(f"cards/{key}.md" for key in CARDS)
+DIGEST = re.compile(r"digests/([0-9]{4}-[0-9]{2}-[0-9]{2})\.md")
+DIRECTORIES = {name.split("/")[0] for name in FILES if "/" in name} | {"articles", "digests"}
 ARTICLE = re.compile(
     r"articles/([0-9]{4}-[0-9]{2}-[0-9]{2})-[0-9]{3}-"
     r"(?! )(?=[^./]*[一-鿿A-Za-z0-9])[一-鿿A-Za-z0-9，。！？、（）《》「」“”‘’％%() _-]+(?<! )\.md"
@@ -38,7 +43,7 @@ def check_path(name, mode=b"100644"):
         sys.exit(f"路径 {name} 不在允许范围内，只能提交指定目录和普通文件。")
     if name in FILES:
         return
-    match = ARTICLE.fullmatch(name)
+    match = ARTICLE.fullmatch(name) or DIGEST.fullmatch(name)
     if match:
         try:
             date.fromisoformat(match[1])
@@ -108,6 +113,57 @@ def decoded_text(text):
     return re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)
 
 
+WINDOW = 24
+SECRET = re.compile(r"(?:__biz|chksm|pass_ticket|appmsg_token|wxtoken|authkey)\s*=|wr_(?:skey|vid|rt)\b|mp\.weixin\.qq\.com|(?:set-)?cookie\s*:", re.I)
+HEAD = re.compile(r"[·/／：:—–与]|\-{2,}")
+COUNT = re.compile(r"(?:[二三四五六七八九十两]+|[2-9]\d*)\s*(?:大|条|项|个步骤|种方法)(?!样本)")
+
+
+def check_note(name, text):
+    clean = normalized(decoded_text(decoded_text(text)))
+    if SECRET.search(clean) or re.search(r"原文\s*摘录|^\s*>|<blockquote\b", clean, re.M):
+        sys.exit(f"{name} 含私密参数或引文，请只写自己的理解。")
+    for line in text.splitlines():
+        line = re.sub(r"\[([^\]]+)\]\(https://[^\s()]+(?:\([^()]*\)[^\s()]*)*\)", r"\1", line.strip())
+        if line.startswith("#") and HEAD.search(line):
+            sys.exit(f"{name} 请给标题保留一个完整的短句。")
+        if re.search(r"[;；()（）]", line) or COUNT.search(line):
+            sys.exit(f"{name} 请用独立短句，列举时省去总数。")
+
+
+def compact(text):
+    return "".join(c for c in normalized(text) if c.isalnum())
+
+
+def check_originals(notes, required=False):
+    if not notes:
+        return
+    # 只在本机读取临时缓存。先为短小的个人笔记建立索引，随后逐篇扫描原文。
+    database = config_path().parent / "wechat-sync" / "sync_state.sqlite3"
+    if not database.is_file() and not required:
+        return
+    if database.is_symlink() or not database.is_file():
+        sys.exit("找不到本机原文缓存，请先核对抓取结果。")
+    windows = {}
+    for name, text in notes.items():
+        value = compact(text)
+        windows.update((value[i:i + WINDOW], name) for i in range(len(value) - WINDOW + 1))
+    db = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    try:
+        found = False
+        for body, in db.execute("SELECT body FROM articles WHERE body IS NOT NULL"):
+            found = True
+            value = compact(body)
+            for i in range(len(value) - WINDOW + 1):
+                name = windows.get(value[i:i + WINDOW])
+                if name:
+                    sys.exit(f"{name} 有连续文字和原文重复，请消化后重写。")
+        if required and not found:
+            sys.exit("没有可比对的原文，请先核对抓取结果。")
+    finally:
+        db.close()
+
+
 class Scanner:
     def __init__(self, terms):
         self.words = {normalized(word) for word in terms}
@@ -141,6 +197,10 @@ class Scanner:
         if name.casefold().endswith((".zip", ".xmind")) or zipfile.is_zipfile(stream):
             self.archive(stream, location)
         self.check(data, location + "内容")
+        if name.startswith(("cards/", "digests/")):
+            check_note(name, data.decode("utf-8"))
+        if name.endswith((".html", ".json")) and SECRET.search(normalized(decoded_text(data.decode("utf-8", "ignore")))):
+            sys.exit(f"{location}含私密链接或登录信息，请移除。")
 
     def archive(self, stream, location):
         try:

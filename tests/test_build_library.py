@@ -15,6 +15,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_library as lib
+import library_guard as guard
+import sqlite3
+from unittest.mock import patch
 
 FIRST = next((ROOT / "articles").glob("2026-12-23-001-*.md"))
 ORIGINAL = FIRST.read_text(encoding="utf-8")
@@ -270,6 +273,88 @@ class LibraryTests(unittest.TestCase):
             self.assertIn(url, [href for _, href in links])
         self.assertIn("接下来的三个月里，推荐组有 10% 的用户流失，对照组只有 6%", self.article["bodyHtml"])
         self.assertEqual([(r["title"], r["href"]) for r in children(refs)], links)
+
+
+class CardTests(unittest.TestCase):
+    def setUp(self):
+        self.notes = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8")
+                      for folder in ("cards", "digests") for p in (ROOT / folder).glob("*.md")}
+
+    def test_real_cards_and_digest_order(self):
+        self.notes["digests/2027-01-02.md"] = "# 1月2日精读精选\n\n测试日期顺序。"
+        files = lib.build(TEMPLATE, {FIRST.name: ORIGINAL}, self.notes)
+        book = files[lib.BOOK].decode()
+        data = json.loads(book.split('id="library-data" type="application/json">')[1].split("</script>")[0])
+        self.assertEqual(data["articles"], embedded(lib.build(TEMPLATE, {FIRST.name: ORIGINAL})[lib.BOOK]))
+        self.assertEqual([c["title"] for c in data["cards"]], list(guard.CARDS.values()))
+        self.assertEqual(data["cards"][-1]["id"], "cards")
+        dates = [d["id"] for d in data["digests"]]
+        self.assertEqual(dates, sorted(dates, reverse=True))
+        self.assertIn("cards/2026-12-25", dates)
+        self.assertIn("cards/2027-01-02", dates)
+        for note in data["cards"] + data["digests"]:
+            self.assertNotIn("<script", note["bodyHtml"])
+            self.assertNotIn("quizzes", note)
+        self.assertEqual(re.findall(r'data-section="[^"]+">([^<]+)<', book),
+                         ["通识专栏", "前沿实战卡片", "长期方法卡片", "每日精读记录"])
+
+    def test_map_uses_card_headings_and_keeps_columns(self):
+        files = lib.build(TEMPLATE, {FIRST.name: ORIGINAL}, self.notes)
+        root = workbook(files)
+        self.assertEqual(titles(root), ["通识专栏", "前沿实战卡片"])
+        columns, cards = children(root)
+        self.assertEqual(titles(columns), ["反事实因果推断"])
+        self.assertEqual(titles(cards), list(guard.CARDS.values())[:-1])
+        for key, node in zip(guard.CARDS, children(cards)):
+            self.assertEqual(titles(node), re.findall(r"^#{2,3} (.+)$", self.notes[f"cards/{key}.md"], re.M))
+        with ZipFile(io.BytesIO(files[lib.MAP])) as archive:
+            self.assertIsNone(archive.testzip())
+
+    def test_reject_private_links_quotes_and_headings(self):
+        guard.check_note("cards/INDEX.md", "[公开来源](https://example.org/a)")
+        for bad in ("__biz" + "=example", "chksm%3Dexample", "WR_" + "SKEY", "原文摘录",
+                    "\n > 文字", "；", ";", "（说明）", "(补充)", "三大误区", "四条建议",
+                    "# 甲与乙", "## 甲·乙", "### 甲：乙", "# 甲/乙", "## 甲—乙", "### 甲:乙"):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                guard.check_note("cards/INDEX.md", bad)
+        for bad in ("cards/extra.md", "digests/2026-02-30.md", "cards/raw.txt",
+                    "cookies.json", "tmp/login_qr.png", "docs/raw/a.md", "sync_state.sqlite3"):
+            with self.assertRaises(SystemExit):
+                lib.check_path(bad)
+
+    def test_no_private_cache_in_checkout(self):
+        for path in ROOT.rglob("*"):
+            if ".git" in path.relative_to(ROOT).parts:
+                continue
+            self.assertNotRegex(path.name.lower(), r"cookie|sqlite|\.db$|weread_auth|login_qr|^raw(?:[._-]|$)|wechat-sync")
+
+    def test_private_cache_overlap_even_after_repunctuation(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {guard.CONFIG: tmp + "/guard.json"}):
+            directory = Path(tmp) / "wechat-sync"
+            directory.mkdir()
+            with self.assertRaises(SystemExit):
+                guard.check_originals(self.notes, required=True)
+            db = sqlite3.connect(directory / "sync_state.sqlite3")
+            original = "春天播下的种子经过几场雨之后终于发芽了小朋友每天都去花园观察"
+            with db:
+                db.execute("CREATE TABLE articles(body text)")
+                db.execute("INSERT INTO articles VALUES(?)", (original,))
+            db.close()
+            guard.check_originals(self.notes, required=True)
+            with self.assertRaises(SystemExit):
+                guard.check_originals({"cards/INDEX.md": "， ".join(original)}, required=True)
+
+    def test_every_group_scans_notes_html_and_archive(self):
+        terms = {key: "FictionalSecret_" + key for key in guard.REQUIRED_GROUPS}
+        self.assertEqual(len(terms), 7)
+        scanner = guard.Scanner(terms.values())
+        for word in terms.values():
+            for name in ("cards/INDEX.md", "digests/2026-12-25.md", lib.BOOK, lib.MAP):
+                data = word.encode()
+                if name == lib.MAP:
+                    data = LocalProjectTests.archive("content.json", data)
+                with self.subTest(group=word, name=name), self.assertRaises(SystemExit):
+                    scanner.file(name, data)
 
 
 class LocalProjectTests(unittest.TestCase):
@@ -668,6 +753,20 @@ class LocalProjectTests(unittest.TestCase):
         self.git("restore", "--staged", lib.MAP)
         self.git("rm", "-q", "docs/.nojekyll")
         self.rejected("请先运行 python3 scripts/build_library.py")
+
+    def test_staged_notes_are_checked_and_rebuilt(self):
+        for folder in ("cards", "digests"):
+            shutil.copytree(ROOT / folder, self.path / folder)
+        self.stage_library()
+        self.git("commit", "-qm", "cards")
+        note = self.path / "cards/INDEX.md"
+        clean = note.read_text()
+        for bad, reason in [("原文摘录", "引文"), (self.business, "办公信息"),
+                            ("试着换一个例子。", "请先运行")]:
+            note.write_text(clean + bad)
+            self.git("add", "cards")
+            note.write_text(clean)
+            self.rejected(reason)
 
     def test_reject_stale_index_even_after_local_build(self):
         self.build()

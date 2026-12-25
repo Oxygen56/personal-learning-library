@@ -77,7 +77,10 @@ def scan_history(tips, scanner):
                     check_path(os.fsdecode(path), mode)
                     if entry_type == b"blob":
                         archive = path.lower().endswith((b".zip", b".xmind"))
-                        pending.append((child, ".zip" if archive else ""))
+                        filename = os.fsdecode(path)
+                        if archive:
+                            filename = ".zip"
+                        pending.append((child, filename))
                     elif entry_type != b"tree":
                         sys.exit("历史含无法在本机完整检查的子模块，已中止推送。")
             else:
