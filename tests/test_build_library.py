@@ -322,6 +322,23 @@ class CardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 lib.check_path(bad)
 
+    def test_long_ba_in_notes(self):
+        for name, line in (
+                ("digests/2026-12-30.md", "## 试试把每次要改的内容放在末尾"),
+                ("cards/INDEX.md", "反复查同一份拍摄计划时，试试把每次要换的镜头编号放在末尾。"),
+                ("cards/agent-engineering.md", "先把看不清哪只手拿剪刀的教程单独放好。"),
+                ("cards/model-multimodal.md", "把上周反复看过的画面移到片头。")):
+            with self.subTest(line=line), self.assertRaisesRegex(
+                    SystemExit, "第 2 行.*先把核心动词挪到长对象前面"):
+                guard.check_note(name, "先试一遍。\n" + line)
+
+    def test_short_ba_and_early_verbs(self):
+        for line in ("把菜名放在食谱前面。", "把旧的书单换掉。", "先把菜名放在食谱的第一页。",
+                     "把菜名写好。每次要改的内容放在末尾。", "试试在末尾写下每次要改的内容。",
+                     "再把提问指向的那一段找出来。", "有把握完成今天的任务就写下来。"):
+            with self.subTest(line=line):
+                guard.check_note("cards/INDEX.md", line)
+
     def test_standalone_link_signature(self):
         value = "aBcD0123" * 2
         guard.check_note("cards/INDEX.md", "?sn=" + value[:-1])
@@ -769,6 +786,7 @@ class LocalProjectTests(unittest.TestCase):
         note = self.path / "cards/INDEX.md"
         clean = note.read_text()
         for bad, reason in [("原文摘录", "引文"), (self.business, "办公信息"),
+                            ("把每次要改的内容放在末尾。", "先把核心动词挪到长对象前面"),
                             ("试着换一个例子。", "请先运行")]:
             note.write_text(clean + bad)
             self.git("add", "cards")

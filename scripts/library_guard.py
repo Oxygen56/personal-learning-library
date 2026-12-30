@@ -117,18 +117,29 @@ WINDOW = 24
 SECRET = re.compile(r"(?:__biz|chksm|pass_ticket|appmsg_token|wxtoken|authkey)\s*=|[?&]sn=[0-9a-fA-F]{16,}|wr_(?:skey|vid|rt)\b|mp\.weixin\.qq\.com|(?:set-)?cookie\s*:", re.I)
 HEAD = re.compile(r"[·/／：:—–与]|\-{2,}")
 COUNT = re.compile(r"(?:[二三四五六七八九十两]+|[2-9]\d*)\s*(?:大|条|项|个步骤|种方法)(?!样本)")
+# 只匹配同一分句内的常见动作。“把”后已经出现“放在”等动作时，后面的“的”属于地点等补充说明。
+LONG_BA = re.compile(
+    r"把(?!握)(?:(?!放在|放到|写在|写到|移到|交给|发给|换成|改成|把)\w){4,}?的"
+    r"(?P<object>[^\W把]+?)(?:[放写移挪改换留删加交发送找存贴排抄记拿收取]|"
+    r"保存|整理|标出|列出|核对|提交|检查|上传|下载|复制|合并|拆开|补上|提前|重新)"
+)
 
 
-def check_note(name, text):
+def check_note(name, text, *, check_word_order=True):
     clean = normalized(decoded_text(decoded_text(text)))
     if SECRET.search(clean) or re.search(r"原文\s*摘录|^\s*>|<blockquote\b", clean, re.M):
         sys.exit(f"{name} 含私密参数或引文，请只写自己的理解。")
-    for line in text.splitlines():
+    for number, line in enumerate(text.splitlines(), 1):
         line = re.sub(r"\[([^\]]+)\]\(https://[^\s()]+(?:\([^()]*\)[^\s()]*)*\)", r"\1", line.strip())
         if line.startswith("#") and HEAD.search(line):
             sys.exit(f"{name} 请给标题保留一个完整的短句。")
         if re.search(r"[;；()（）]", line) or COUNT.search(line):
             sys.exit(f"{name} 请用独立短句，列举时省去总数。")
+        if check_word_order:
+            for match in LONG_BA.finditer(line):
+                # “那一段”一类简短指代没有再接名词。
+                if not re.fullmatch(r"[这那]一[个段份张篇件本次页条]", match["object"]):
+                    sys.exit(f"{name} 第 {number} 行的把字句太长。请先把核心动词挪到长对象前面。")
 
 
 def compact(text):
@@ -198,7 +209,8 @@ class Scanner:
             self.archive(stream, location)
         self.check(data, location + "内容")
         if name.startswith(("cards/", "digests/")):
-            check_note(name, data.decode("utf-8"))
+            # 文件扫描也会读到历史版本。新语序规则由构建和提交前的暂存区重建在解析当前笔记时执行。
+            check_note(name, data.decode("utf-8"), check_word_order=False)
         if name.endswith((".html", ".json")) and SECRET.search(normalized(decoded_text(data.decode("utf-8", "ignore")))):
             sys.exit(f"{location}含私密链接或登录信息，请移除。")
 
